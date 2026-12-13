@@ -5,13 +5,45 @@ const fs = require('fs');
 let puppeteer;
 let queue;
 
+// Population Tracker API Setup
+const POP_API_URL = 'https://raiderio.com';
+let popCacheData = null;
+let popLastFetch = 0;
+const POP_CACHE_DURATION = 3600 * 1000;
+
+const CLASS_NAMES = {
+  1: 'Warrior',
+  2: 'Paladin',
+  3: 'Hunter',
+  4: 'Rogue',
+  5: 'Priest',
+  7: 'Shaman',
+  8: 'Mage',
+  9: 'Warlock',
+  11: 'Druid'
+};
+
+async function getPopulationData() {
+  const now = Date.now();
+  if (popCacheData && (now - popLastFetch < POP_CACHE_DURATION)) {
+    return popCacheData;
+  }
+  const res = await fetch(POP_API_URL, {
+    headers: { 'User-Agent': 'Mozilla/5.0 DiscordPopBot/1.0', 'Accept': 'application/json' }
+  });
+  if (!res.ok) return null;
+  popCacheData = await res.json();
+  popLastFetch = now;
+  return popCacheData;
+}
+
 // 1. Dummy Web Server for Render Health Check
 const PORT = process.env.PORT || 10000;
 http.createServer((req, res) => {
   res.writeHead(200, { 'Content-Type': 'text/plain' });
   res.end('Discord Bot is alive!');
 }).listen(PORT, () => {
-  console.log(`Dummy web server listening on port ${PORT}`);
+  console.log('Dummy web server listening on port ' + PORT);
 });
 
 // 2. Discord Bot Client Setup
@@ -34,7 +66,6 @@ async function dismissCookieBanner(page) {
       });
       if (acceptBtn) acceptBtn.click();
 
-      // Force remove overlay elements blocking UI
       const overlays = Array.from(document.querySelectorAll('div, section')).filter(el => {
         const txt = (el.textContent || '').toLowerCase();
         return txt.includes('we value your privacy') || txt.includes('cookie policy');
@@ -57,12 +88,12 @@ async function processRaidbotsTask(message, raidbotsUrl) {
   let browser;
   let page;
   try {
-    console.log(`🚀 Launching Chromium for ${message.author.tag}...`);
+    console.log('🚀 Launching Chromium for ' + message.author.tag + '...');
     browser = await puppeteer.launch({
       executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || '/usr/bin/chromium',
-      headless: "new",
+      headless: 'new',
       args: [
-        '--no-sandbox', 
+        '--no-sandbox',
         '--disable-setuid-sandbox',
         '--disable-dev-shm-usage',
         '--disable-accelerated-2d-canvas',
@@ -79,7 +110,6 @@ async function processRaidbotsTask(message, raidbotsUrl) {
     await page.setViewport({ width: 1280, height: 800 });
     await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36');
 
-    // Block heavy media
     await page.setRequestInterception(true);
     page.on('request', (req) => {
       const resourceType = req.resourceType();
@@ -91,7 +121,7 @@ async function processRaidbotsTask(message, raidbotsUrl) {
     });
 
     // --- STEP 1: Fetch Character Name Fast ---
-    console.log(`🔎 Fetching character name from Raidbots...`);
+    console.log('🔎 Fetching character name from Raidbots...');
     let characterName = null;
     try {
       await page.goto(raidbotsUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
@@ -116,16 +146,16 @@ async function processRaidbotsTask(message, raidbotsUrl) {
     }
 
     if (!characterName) {
-      throw new Error("Could not extract WoW Character Name from Raidbots link!");
+      throw new Error('Could not extract WoW Character Name from Raidbots link!');
     }
 
     const cleanCharName = characterName.toLowerCase().trim();
-    console.log(`✅ Character Name: "${cleanCharName}"`);
-    await replyMsg.edit(`⏳ Found Character: **${characterName}**. Navigating to WoWUtils...`);
+    console.log('✅ Character Name: "' + cleanCharName + '"');
+    await replyMsg.edit('⏳ Found Character: **' + characterName + '**. Navigating to WoWUtils...');
 
     // --- STEP 2: Inject Cookies & Direct Navigation ---
     if (!process.env.SESSION_COOKIE) {
-      throw new Error("SESSION_COOKIE environment variable is missing on Render!");
+      throw new Error('SESSION_COOKIE environment variable is missing on Render!');
     }
 
     await page.setCookie({
@@ -138,14 +168,12 @@ async function processRaidbotsTask(message, raidbotsUrl) {
       sameSite: 'Lax'
     });
 
-    // Direct path to Roster Report / Gear overview page
-    const rosterUrl = 'https://wowutils.com/viserio-cooldowns/groups/6a809e90d1367bdf94b86464/roster';
-    console.log(`📍 Navigating directly to: ${rosterUrl}`);
-    
+    const rosterUrl = 'https://wowutils.com';
+    console.log('📍 Navigating directly to: ' + rosterUrl);
+
     await page.goto(rosterUrl, { waitUntil: 'networkidle2', timeout: 60000 });
     await dismissCookieBanner(page);
 
-    // Ensure we are not stuck on Boost page
     await page.evaluate(() => {
       const links = Array.from(document.querySelectorAll('a'));
       const rosterReportLink = links.find(a => (a.textContent || '').trim().toLowerCase() === 'roster report');
@@ -158,21 +186,20 @@ async function processRaidbotsTask(message, raidbotsUrl) {
     await dismissCookieBanner(page);
 
     // --- STEP 3: Find Character Row & Click Upload Icon Only ---
-    console.log(`🔍 Locating character row for "${cleanCharName}"...`);
+    console.log('🔍 Locating character row for "' + cleanCharName + '"...');
 
     const clickResult = await page.evaluate((targetChar) => {
       const allRows = Array.from(document.querySelectorAll('tr, div[class*="row"], div[class*="Row"]'));
-      
+
       const targetRow = allRows.find(r => {
         const text = r.textContent.toLowerCase();
         return text.includes(targetChar);
       });
 
       if (!targetRow) {
-        return { success: false, reason: `Character "${targetChar}" not found in roster table.` };
+        return { success: false, reason: 'Character "' + targetChar + '" not found in roster table.' };
       }
 
-      // Explicitly pick the action icon button in the row
       const actionIcons = Array.from(targetRow.querySelectorAll('button, svg'));
       let uploadBtn = actionIcons.find(icon => {
         const aria = (icon.getAttribute('aria-label') || '').toLowerCase();
@@ -181,7 +208,6 @@ async function processRaidbotsTask(message, raidbotsUrl) {
       });
 
       if (!uploadBtn) {
-        // Fallback to second/last clickable element in row if not directly tagged
         const buttons = Array.from(targetRow.querySelectorAll('button'));
         uploadBtn = buttons[buttons.length - 1];
       }
@@ -197,7 +223,7 @@ async function processRaidbotsTask(message, raidbotsUrl) {
     }, cleanCharName);
 
     if (!clickResult.success) {
-      throw new Error(`Could not click upload button for "${characterName}". (${clickResult.reason})`);
+      throw new Error('Could not click upload button for "' + characterName + '". (' + clickResult.reason + ')');
     }
 
     console.log('✅ Clicked Upload Arrow icon successfully!');
@@ -225,10 +251,9 @@ async function processRaidbotsTask(message, raidbotsUrl) {
     });
 
     await page.keyboard.press('Enter');
-
     // --- STEP 6: Wait and Click final "Import" Button ---
     console.log('⏳ Waiting for "Import" button...');
-    
+
     await page.waitForFunction(() => {
       const buttons = Array.from(document.querySelectorAll('button'));
       return buttons.some(b => b.textContent.trim() === 'Import');
@@ -251,20 +276,20 @@ async function processRaidbotsTask(message, raidbotsUrl) {
 
     await new Promise(r => setTimeout(r, 5000));
 
-    await replyMsg.edit(`✅ Completed droptimizer import for **${characterName}**!`);
+    await replyMsg.edit('✅ Completed droptimizer import for **' + characterName + '**!');
     console.log('🎉 Task completed successfully!');
 
   } catch (error) {
     console.error('❌ Detailed Error Log:', error.message || error);
-    
+
     if (page) {
       try {
         const screenshotPath = 'error.png';
         await page.screenshot({ path: screenshotPath, fullPage: true });
         const attachment = new AttachmentBuilder(screenshotPath);
-        await message.channel.send({ 
-          content: `❌ **Debug Snapshot:** Current browser state attached below. (${error.message || 'Error occurred'})`, 
-          files: [attachment] 
+        await message.channel.send({
+          content: '❌ **Debug Snapshot:** Current browser state attached below. (' + (error.message || 'Error occurred') + ')',
+          files: [attachment]
         });
         if (fs.existsSync(screenshotPath)) fs.unlinkSync(screenshotPath);
       } catch (screenshotError) {
@@ -272,7 +297,7 @@ async function processRaidbotsTask(message, raidbotsUrl) {
       }
     }
 
-    await replyMsg.edit(`❌ Failed to process: ${error.message || 'Unknown Error'}`);
+    await replyMsg.edit('❌ Failed to process: ' + (error.message || 'Unknown Error'));
   } finally {
     if (browser) {
       console.log('🧹 Closing browser...');
@@ -298,7 +323,7 @@ async function init() {
   // 3. Bot Online Event
   client.once('clientReady', () => {
     console.log('========================================');
-    console.log(`✅ Success! Bot is online as: ${client.user.tag}`);
+    console.log('✅ Success! Bot is online as: ' + client.user.tag);
     console.log('========================================');
   });
 
@@ -306,8 +331,100 @@ async function init() {
   client.on('messageCreate', async (message) => {
     if (message.author.bot) return;
 
-    if (message.content.includes('raidbots.com/simbot/report/')) {
-      console.log(`📩 New Raidbots link received from ${message.author.tag}`);
+    // --- WoW: Forever Population Tracker (!pop) ---
+    if (message.content.toLowerCase().startsWith('!pop')) {
+      const args = message.content.trim().split(/\s+/);
+      const filterArg = (args[1] || 'all').toLowerCase();
+      const loadingMsg = await message.reply('⏳ Fetching WoW: Forever population data from Raider.IO...');
+
+      try {
+        const data = await getPopulationData();
+        if (!data || !data.grid) {
+          return loadingMsg.edit('❌ Failed to fetch population data from Raider.IO API.');
+        }
+
+        const validRegions = ['us', 'eu', 'kr', 'tw'];
+        const validRulesets = ['normal', 'pvp', 'rp', 'pvp-rp'];
+        let filteredGrid = [];
+        let titleSuffix = '';
+
+        if (validRegions.includes(filterArg)) {
+          filteredGrid = data.grid.filter(r => r.region === filterArg);
+          titleSuffix = '(' + filterArg.toUpperCase() + ' Region)';
+        } else if (validRulesets.includes(filterArg)) {
+          filteredGrid = data.grid.filter(r => r.ruleset === filterArg);
+          titleSuffix = '(' + filterArg.toUpperCase() + ' Ruleset)';
+        } else if (filterArg === 'all') {
+          filteredGrid = data.grid;
+          titleSuffix = '(Global - All Regions)';
+        } else {
+          return loadingMsg.edit('⚠️ Invalid filter. Use !pop, !pop us, !pop eu, !pop tw, !pop kr, !pop pvp, or !pop normal.');
+        }
+
+        const totalAlliance = filteredGrid.reduce((sum, r) => sum + r.alliance, 0);
+        const totalHorde = filteredGrid.reduce((sum, r) => sum + r.horde, 0);
+        const totalChars = totalAlliance + totalHorde;
+
+        if (totalChars === 0) {
+          return loadingMsg.edit('❌ No population data found for the selected filter.');
+        }
+
+        const allyPct = ((totalAlliance / totalChars) * 100).toFixed(1);
+        const hordePct = ((totalHorde / totalChars) * 100).toFixed(1);
+
+        let breakdownText = '';
+        if (filterArg === 'all') {
+          breakdownText = ['eu', 'us', 'kr', 'tw'].map(reg => {
+            const regTotal = data.grid
+              .filter(r => r.region === reg)
+              .reduce((sum, r) => sum + r.alliance + r.horde, 0);
+            return '• **' + reg.toUpperCase() + ':** ' + regTotal.toLocaleString();
+          }).join('\n');
+        } else {
+          breakdownText = filteredGrid.map(r => {
+            const rowSum = r.alliance + r.horde;
+            return '• **' + r.region.toUpperCase() + ' - ' + r.ruleset.toUpperCase() + ':** ' + rowSum.toLocaleString() + ' (A: ' + r.alliance.toLocaleString() + ' | H: ' + r.horde.toLocaleString() + ')';
+          }).join('\n');
+        }
+
+        const fields = [
+          { name: '🦁 Alliance', value: '**' + totalAlliance.toLocaleString() + '** (' + allyPct + '%)', inline: true },
+          { name: '🪓 Horde', value: '**' + totalHorde.toLocaleString() + '** (' + hordePct + '%)', inline: true },
+          { name: filterArg === 'all' ? '🌐 By Region' : '📊 Detailed Breakdown', value: breakdownText, inline: false }
+        ];
+
+        if (filterArg === 'all' && data.factionBalance) {
+          const classTotals = {};
+          for (const item of data.factionBalance) {
+            classTotals[item.classId] = (classTotals[item.classId] || 0) + item.characters;
+          }
+          const topClasses = Object.entries(classTotals)
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 3)
+            .map(([cid, count]) => '**' + (CLASS_NAMES[cid] || ('Class ' + cid)) + '**: ' + count.toLocaleString())
+            .join(' | ');
+          fields.push({ name: '🏆 Top 3 Most Played Classes', value: topClasses, inline: false });
+        }
+
+        const embed = {
+          title: '🌍 WoW: Forever Population ' + titleSuffix,
+          description: '**Total Tracked Characters:** ' + totalChars.toLocaleString() + '\n📅 Data Week: ' + (data.week || 'N/A'),
+          color: 0xFFD700,
+          fields: fields,
+          footer: { text: 'Source: Raider.IO • Updated: ' + (data.generatedAt || '').slice(0, 10) }
+        };
+
+        await loadingMsg.edit({ content: null, embeds: [embed] });
+      } catch (err) {
+        console.error('Pop command error:', err);
+        await loadingMsg.edit('❌ An error occurred while fetching population data.');
+      }
+      return;
+    }
+
+    // --- Original Raidbots Automation ---
+    if (message.content.includes('https://raidbots.com')) {
+      console.log('📩 New Raidbots link received from ' + message.author.tag);
       const raidbotsUrl = message.content.trim();
 
       queue.add(() => processRaidbotsTask(message, raidbotsUrl));
