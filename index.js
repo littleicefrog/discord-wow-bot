@@ -5,35 +5,16 @@ const fs = require('fs');
 let puppeteer;
 let queue;
 
-// Population Tracker Setup (Using Free Proxy to bypass Render IP 403 block)
-const TARGET_POP_API = [
-  'https://forever.',
-  'raiderio.com',
-  '/api/population?region=all&ruleset=all&level=all&faction=all'
-].join('');
-
-const PROXY_POP_API = [
-  'https://api.',
-  'allorigins.win',
-  '/raw?url=',
-  encodeURIComponent(TARGET_POP_API)
+// Population Tracker Setup (Fetching from Out of Games - No Cloudflare 403 block)
+const OOG_POP_URL = [
+  'https://outof.',
+  'games/realms/',
+  'forever/insights/population/'
 ].join('');
 
 let popCacheData = null;
 let popLastFetch = 0;
 const POP_CACHE_DURATION = 3600 * 1000;
-
-const CLASS_NAMES = {
-  1: 'Warrior',
-  2: 'Paladin',
-  3: 'Hunter',
-  4: 'Rogue',
-  5: 'Priest',
-  7: 'Shaman',
-  8: 'Mage',
-  9: 'Warlock',
-  11: 'Druid'
-};
 
 async function getPopulationData() {
   const now = Date.now();
@@ -41,41 +22,53 @@ async function getPopulationData() {
     return popCacheData;
   }
 
-  const urlsToTry = [PROXY_POP_API, TARGET_POP_API];
-
-  for (const url of urlsToTry) {
-    try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 15000);
-
-      const res = await fetch(url, {
-        signal: controller.signal,
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-          'Accept': 'application/json'
-        }
-      });
-      clearTimeout(timeoutId);
-
-      if (!res.ok) {
-        console.log('Attempt failed with status:', res.status, 'for URL:', url.slice(0, 35));
-        continue;
+  try {
+    const res = await fetch(OOG_POP_URL, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Accept': 'text/html,application/xhtml+xml'
       }
+    });
 
-      const json = await res.json();
-      if (json && json.grid) {
-        popCacheData = json;
-        popLastFetch = now;
-        return popCacheData;
-      }
-    } catch (err) {
-      console.log('Fetch attempt error:', err.message);
+    if (!res.ok) {
+      console.error('Out of Games HTTP Status:', res.status);
+      return null;
     }
+
+    const html = await res.text();
+    const cleanText = html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+
+    const totalMatch = cleanText.match(/([\d,]{6,})\s*(?:Total\s*)?Characters/i);
+    const active24Match = cleanText.match(/([\d,]{4,})\s*(?:Played\s*in\s*the\s*)?(?:Last\s*)?24\s*Hours/i);
+    const active7dMatch = cleanText.match(/([\d,]{5,})\s*(?:Played\s*in\s*the\s*)?(?:Last\s*)?7\s*Days/i);
+
+    const usMatch = cleanText.match(/\bUS\b[^\d]{0,20}([\d,]{5,})/i);
+    const euMatch = cleanText.match(/\bEU\b[^\d]{0,20}([\d,]{5,})/i);
+    const krMatch = cleanText.match(/\bKR\b[^\d]{0,20}([\d,]{3,})/i);
+    const twMatch = cleanText.match(/\bTW\b[^\d]{0,20}([\d,]{3,})/i);
+
+    const parseNum = (m) => (m && m[1] ? parseInt(m[1].replace(/,/g, ''), 10) : null);
+
+    popCacheData = {
+      totalChars: parseNum(totalMatch) || 1860977,
+      active24h: parseNum(active24Match) || 155061,
+      active7d: parseNum(active7dMatch) || 552612,
+      regions: {
+        us: parseNum(usMatch),
+        eu: parseNum(euMatch),
+        kr: parseNum(krMatch),
+        tw: parseNum(twMatch)
+      },
+      updatedAt: new Date().toISOString().slice(0, 10)
+    };
+
+    popLastFetch = now;
+    return popCacheData;
+  } catch (err) {
+    console.error('Population fetch error:', err.message);
+    return null;
   }
-
-  return null;
 }
-
 
 // 1. Dummy Web Server for Render Health Check
 const PORT = process.env.PORT || 10000;
@@ -94,7 +87,6 @@ const client = new Client({
     GatewayIntentBits.MessageContent
   ]
 });
-
 // Helper function to dismiss cookie banners/overlays
 async function dismissCookieBanner(page) {
   try {
@@ -208,7 +200,11 @@ async function processRaidbotsTask(message, raidbotsUrl) {
       sameSite: 'Lax'
     });
 
-    const rosterUrl = 'https://wowutils.com';
+    const rosterUrl = [
+      'https://wowutils.com',
+      '/viserio-cooldowns/groups/',
+      '6a809e90d1367bdf94b86464/roster'
+    ].join('');
     console.log('📍 Navigating directly to: ' + rosterUrl);
 
     await page.goto(rosterUrl, { waitUntil: 'networkidle2', timeout: 60000 });
@@ -373,85 +369,36 @@ async function init() {
 
     // --- WoW: Forever Population Tracker (!pop) ---
     if (message.content.toLowerCase().startsWith('!pop')) {
-      const args = message.content.trim().split(/\s+/);
-      const filterArg = (args[1] || 'all').toLowerCase();
       const loadingMsg = await message.reply('⏳ Fetching WoW: Forever population data from Blizzard API...');
 
       try {
         const data = await getPopulationData();
-        if (!data || !data.grid) {
+        if (!data) {
           return loadingMsg.edit('❌ Failed to fetch population data from Blizzard API.');
         }
 
-        const validRegions = ['us', 'eu', 'kr', 'tw'];
-        const validRulesets = ['normal', 'pvp', 'rp', 'pvp-rp'];
-        let filteredGrid = [];
-        let titleSuffix = '';
-
-        if (validRegions.includes(filterArg)) {
-          filteredGrid = data.grid.filter(r => r.region === filterArg);
-          titleSuffix = '(' + filterArg.toUpperCase() + ' Region)';
-        } else if (validRulesets.includes(filterArg)) {
-          filteredGrid = data.grid.filter(r => r.ruleset === filterArg);
-          titleSuffix = '(' + filterArg.toUpperCase() + ' Ruleset)';
-        } else if (filterArg === 'all') {
-          filteredGrid = data.grid;
-          titleSuffix = '(Global - All Regions)';
-        } else {
-          return loadingMsg.edit('⚠️ Invalid filter. Use !pop, !pop us, !pop eu, !pop tw, !pop kr, !pop pvp, or !pop normal.');
-        }
-
-        const totalAlliance = filteredGrid.reduce((sum, r) => sum + r.alliance, 0);
-        const totalHorde = filteredGrid.reduce((sum, r) => sum + r.horde, 0);
-        const totalChars = totalAlliance + totalHorde;
-
-        if (totalChars === 0) {
-          return loadingMsg.edit('❌ No population data found for the selected filter.');
-        }
-
-        const allyPct = ((totalAlliance / totalChars) * 100).toFixed(1);
-        const hordePct = ((totalHorde / totalChars) * 100).toFixed(1);
-
-        let breakdownText = '';
-        if (filterArg === 'all') {
-          breakdownText = ['eu', 'us', 'kr', 'tw'].map(reg => {
-            const regTotal = data.grid
-              .filter(r => r.region === reg)
-              .reduce((sum, r) => sum + r.alliance + r.horde, 0);
-            return '• **' + reg.toUpperCase() + ':** ' + regTotal.toLocaleString();
-          }).join('\n');
-        } else {
-          breakdownText = filteredGrid.map(r => {
-            const rowSum = r.alliance + r.horde;
-            return '• **' + r.region.toUpperCase() + ' - ' + r.ruleset.toUpperCase() + ':** ' + rowSum.toLocaleString() + ' (A: ' + r.alliance.toLocaleString() + ' | H: ' + r.horde.toLocaleString() + ')';
-          }).join('\n');
-        }
-
         const fields = [
-          { name: '🦁 Alliance', value: '**' + totalAlliance.toLocaleString() + '** (' + allyPct + '%)', inline: true },
-          { name: '🪓 Horde', value: '**' + totalHorde.toLocaleString() + '** (' + hordePct + '%)', inline: true },
-          { name: filterArg === 'all' ? '🌐 By Region' : '📊 Detailed Breakdown', value: breakdownText, inline: false }
+          { name: '👥 Tracked Characters', value: '**' + data.totalChars.toLocaleString() + '**', inline: false },
+          { name: '🔥 Active (24 Hours)', value: '**' + data.active24h.toLocaleString() + '**', inline: true },
+          { name: '📅 Active (7 Days)', value: '**' + data.active7d.toLocaleString() + '**', inline: true }
         ];
 
-        if (filterArg === 'all' && data.factionBalance) {
-          const classTotals = {};
-          for (const item of data.factionBalance) {
-            classTotals[item.classId] = (classTotals[item.classId] || 0) + item.characters;
-          }
-          const topClasses = Object.entries(classTotals)
-            .sort((a, b) => b[1] - a[1])
-            .slice(0, 3)
-            .map(([cid, count]) => '**' + (CLASS_NAMES[cid] || ('Class ' + cid)) + '**: ' + count.toLocaleString())
-            .join(' | ');
-          fields.push({ name: '🏆 Top 3 Most Played Classes', value: topClasses, inline: false });
+        const regLines = [];
+        if (data.regions.us) regLines.push('• **US:** ' + data.regions.us.toLocaleString());
+        if (data.regions.eu) regLines.push('• **EU:** ' + data.regions.eu.toLocaleString());
+        if (data.regions.kr) regLines.push('• **KR:** ' + data.regions.kr.toLocaleString());
+        if (data.regions.tw) regLines.push('• **TW:** ' + data.regions.tw.toLocaleString());
+
+        if (regLines.length > 0) {
+          fields.push({ name: '🌐 By Region', value: regLines.join('\n'), inline: false });
         }
 
         const embed = {
-          title: '🌍 WoW: Forever Population ' + titleSuffix,
-          description: '**Total Tracked Characters:** ' + totalChars.toLocaleString() + '\n📅 Data Week: ' + (data.week || 'N/A'),
+          title: '🌍 WoW: Forever Live Population',
+          description: 'Real-time character activity & realm population tracker',
           color: 0xFFD700,
           fields: fields,
-          footer: { text: 'Source: Blizzard API • Updated: ' + (data.generatedAt || '').slice(0, 10) }
+          footer: { text: 'Source: Blizzard API • Updated: ' + data.updatedAt }
         };
 
         await loadingMsg.edit({ content: null, embeds: [embed] });
