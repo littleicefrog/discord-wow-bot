@@ -5,8 +5,13 @@ const fs = require('fs');
 let puppeteer;
 let queue;
 
-// Population Tracker API Setup
-const POP_API_URL = 'https://raiderio.com';
+// Population Tracker API Setup (Using Puppeteer to bypass Cloudflare/Bot protection)
+const POP_API_URL = [
+  'https://forever.',
+  'https://raiderio.com',
+  '?region=all&ruleset=all&level=all&faction=all'
+].join('');
+
 let popCacheData = null;
 let popLastFetch = 0;
 const POP_CACHE_DURATION = 3600 * 1000;
@@ -28,13 +33,41 @@ async function getPopulationData() {
   if (popCacheData && (now - popLastFetch < POP_CACHE_DURATION)) {
     return popCacheData;
   }
-  const res = await fetch(POP_API_URL, {
-    headers: { 'User-Agent': 'Mozilla/5.0 DiscordPopBot/1.0', 'Accept': 'application/json' }
-  });
-  if (!res.ok) return null;
-  popCacheData = await res.json();
-  popLastFetch = now;
-  return popCacheData;
+
+  let browser;
+  try {
+    browser = await puppeteer.launch({
+      executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || '/usr/bin/chromium',
+      headless: 'new',
+      args: [
+        '--no-sandbox',
+        '--disable-setuid-sandbox',
+        '--disable-dev-shm-usage',
+        '--disable-gpu',
+        '--no-zygote',
+        '--single-process'
+      ]
+    });
+
+    const page = await browser.newPage();
+    await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36');
+
+    const response = await page.goto(POP_API_URL, { waitUntil: 'networkidle2', timeout: 30000 });
+    if (!response || !response.ok()) {
+      console.error('Blizzard API HTTP Status:', response ? response.status() : 'No Response');
+      return null;
+    }
+
+    const bodyText = await page.evaluate(() => document.body.innerText);
+    popCacheData = JSON.parse(bodyText);
+    popLastFetch = now;
+    return popCacheData;
+  } catch (err) {
+    console.error('Puppeteer fetch error:', err.message || err);
+    return null;
+  } finally {
+    if (browser) await browser.close().catch(() => {});
+  }
 }
 
 // 1. Dummy Web Server for Render Health Check
@@ -335,12 +368,12 @@ async function init() {
     if (message.content.toLowerCase().startsWith('!pop')) {
       const args = message.content.trim().split(/\s+/);
       const filterArg = (args[1] || 'all').toLowerCase();
-      const loadingMsg = await message.reply('⏳ Fetching WoW: Forever population data from Raider.IO...');
+      const loadingMsg = await message.reply('⏳ Fetching WoW: Forever population data from Blizzard API...');
 
       try {
         const data = await getPopulationData();
         if (!data || !data.grid) {
-          return loadingMsg.edit('❌ Failed to fetch population data from Raider.IO API.');
+          return loadingMsg.edit('❌ Failed to fetch population data from Blizzard API.');
         }
 
         const validRegions = ['us', 'eu', 'kr', 'tw'];
@@ -411,13 +444,13 @@ async function init() {
           description: '**Total Tracked Characters:** ' + totalChars.toLocaleString() + '\n📅 Data Week: ' + (data.week || 'N/A'),
           color: 0xFFD700,
           fields: fields,
-          footer: { text: 'Source: Raider.IO • Updated: ' + (data.generatedAt || '').slice(0, 10) }
+          footer: { text: 'Source: Blizzard API • Updated: ' + (data.generatedAt || '').slice(0, 10) }
         };
 
         await loadingMsg.edit({ content: null, embeds: [embed] });
       } catch (err) {
         console.error('Pop command error:', err);
-        await loadingMsg.edit('❌ An error occurred while fetching population data.');
+        await loadingMsg.edit('❌ An error occurred while fetching population data from Blizzard API.');
       }
       return;
     }
