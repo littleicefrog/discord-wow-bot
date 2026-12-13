@@ -5,10 +5,10 @@ const fs = require('fs');
 let puppeteer;
 let queue;
 
-// Population Tracker API Setup (Using Puppeteer to bypass Cloudflare/Bot protection)
 const POP_API_URL = [
   'https://forever.',
-  'https://raiderio.com',
+  'raiderio.com',
+  '/api/population',
   '?region=all&ruleset=all&level=all&faction=all'
 ].join('');
 
