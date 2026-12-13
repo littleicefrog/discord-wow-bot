@@ -5,12 +5,14 @@ const fs = require('fs');
 let puppeteer;
 let queue;
 
-// Population Tracker Setup (Intercepting live page network response to bypass 403)
-const POP_PAGE_URL = [
+// Population Tracker Setup (Using Free Proxy to bypass Render IP 403 block)
+const TARGET_POP_API = [
   'https://forever.',
   'raiderio.com',
-  '/population'
+  '/api/population?region=all&ruleset=all&level=all&faction=all'
 ].join('');
+
+const PROXY_POP_API = 'https://allorigins.win' + encodeURIComponent(TARGET_POP_API);
 
 let popCacheData = null;
 let popLastFetch = 0;
@@ -34,60 +36,41 @@ async function getPopulationData() {
     return popCacheData;
   }
 
-  let browser;
-  try {
-    browser = await puppeteer.launch({
-      executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || '/usr/bin/chromium',
-      headless: 'new',
-      args: [
-        '--no-sandbox',
-        '--disable-setuid-sandbox',
-        '--disable-dev-shm-usage',
-        '--disable-gpu',
-        '--no-zygote',
-        '--single-process'
-      ]
-    });
+  const urlsToTry = [PROXY_POP_API, TARGET_POP_API];
 
-    const page = await browser.newPage();
-    await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36');
+  for (const url of urlsToTry) {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 15000);
 
-    let capturedJson = null;
-
-    // Website ဖွင့်လိုက်ချိန် Background မှ အလိုအလျောက် ခေါ်သော /api/population Response ကို စောင့်ဖမ်းခြင်း
-    page.on('response', async (response) => {
-      const url = response.url();
-      if (url.includes('/api/population') && response.status() === 200) {
-        try {
-          capturedJson = await response.json();
-        } catch (e) {
-          // Ignore parse error
+      const res = await fetch(url, {
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+          'Accept': 'application/json'
         }
+      });
+      clearTimeout(timeoutId);
+
+      if (!res.ok) {
+        console.log('Attempt failed with status:', res.status, 'for URL:', url.slice(0, 35));
+        continue;
       }
-    });
 
-    await page.goto(POP_PAGE_URL, { waitUntil: 'networkidle2', timeout: 45000 });
-
-    // Response ဝင်လာရန် ခဏစောင့်ခြင်း
-    if (!capturedJson) {
-      await new Promise(r => setTimeout(r, 3000));
+      const json = await res.json();
+      if (json && json.grid) {
+        popCacheData = json;
+        popLastFetch = now;
+        return popCacheData;
+      }
+    } catch (err) {
+      console.log('Fetch attempt error:', err.message);
     }
-
-    if (capturedJson && capturedJson.grid) {
-      popCacheData = capturedJson;
-      popLastFetch = now;
-      return popCacheData;
-    }
-
-    console.error('Blizzard API Error: Could not capture JSON from page.');
-    return null;
-  } catch (err) {
-    console.error('Puppeteer fetch error:', err.message || err);
-    return null;
-  } finally {
-    if (browser) await browser.close().catch(() => {});
   }
+
+  return null;
 }
+
 
 // 1. Dummy Web Server for Render Health Check
 const PORT = process.env.PORT || 10000;
