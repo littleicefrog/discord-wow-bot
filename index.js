@@ -12,7 +12,12 @@ const TARGET_POP_API = [
   '/api/population?region=all&ruleset=all&level=all&faction=all'
 ].join('');
 
-const PROXY_POP_API = 'https://allorigins.win' + encodeURIComponent(TARGET_POP_API);
+const PROXY_POP_API = [
+  'https://api.',
+  'allorigins.win',
+  '/raw?url=',
+  encodeURIComponent(TARGET_POP_API)
+].join('');
 
 let popCacheData = null;
 let popLastFetch = 0;
