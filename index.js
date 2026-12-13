@@ -481,7 +481,7 @@ async function init() {
           description: '**Total Tracked Characters:** ' + grandTotal.toLocaleString() + '\n*Filter: `!pop` | `!pop us` | `!pop eu` | `!pop kr` | `!pop tw`*',
           color: 0xFFD700,
           fields: fields,
-          footer: { text: 'Source: Blizzard API • Snapshot: ' + data.generatedAt }
+          footer: { text: 'Source: Blizzard API • Updated: ' + data.generatedAt }
         };
 
         await loadingMsg.edit({ content: null, embeds: [embed] });
