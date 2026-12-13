@@ -5,88 +5,84 @@ const fs = require('fs');
 let puppeteer;
 let queue;
 
-// 100% Live Auto-Update Population Setup (Out of Games)
+// 100% Live Auto-Update Population Setup (Cloudflare KV + Out of Games)
+const CF_WORKER_URL = [
+  'https://wow-pop.',
+  'kohtet-azwraith.',
+  'workers.dev'
+].join('');
+
 const OOG_POP_URL = [
   'https://outof.',
   'games/realms/',
   'forever/insights/population/'
 ].join('');
 
-let popCacheMap = {};
-const POP_CACHE_DURATION = 1800 * 1000; // 30 mins cache per region
+let popCacheData = null;
+let popLastFetch = 0;
+const POP_CACHE_DURATION = 600 * 1000;
 
-async function getPopulationData(regionKey = 'all') {
+const CLASS_NAMES = {
+  1: 'Warrior', 2: 'Paladin', 3: 'Hunter', 4: 'Rogue',
+  5: 'Priest', 7: 'Shaman', 8: 'Mage', 9: 'Warlock', 11: 'Druid'
+};
+
+function formatK(num) {
+  if (!num || isNaN(num)) return '0';
+  if (num >= 1000) return Math.round(num / 1000).toLocaleString() + 'k';
+  return num.toLocaleString();
+}
+
+async function getPopulationData() {
   const now = Date.now();
-  if (popCacheMap[regionKey] && (now - popCacheMap[regionKey].time < POP_CACHE_DURATION)) {
-    return popCacheMap[regionKey].data;
+  if (popCacheData && (now - popLastFetch < POP_CACHE_DURATION)) {
+    return popCacheData;
   }
 
   try {
-    const regParam = regionKey === 'all' ? '' : '?region=' + regionKey.toUpperCase();
-    const cookieHeader = regionKey === 'all'
-      ? ''
-      : 'realm_region=' + regionKey.toUpperCase() + '; region=' + regionKey.toUpperCase();
+    // 1. Cloudflare Worker KV မှ Sync လုပ်ထားသော Raider.IO JSON အစစ်ကို ဆွဲယူခြင်း
+    const rioRes = await fetch(CF_WORKER_URL);
+    if (!rioRes.ok) {
+      console.error('Worker KV Status:', rioRes.status);
+      return null;
+    }
+    const rioJson = await rioRes.json();
 
-    const res = await fetch(OOG_POP_URL + regParam, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-        'Accept': 'text/html,application/xhtml+xml',
-        ...(cookieHeader ? { 'Cookie': cookieHeader } : {})
+    // 2. Out of Games မှ Live 24h / 7d Active ဂဏန်း ဆွဲယူခြင်း
+    let active24h = null;
+    let active7d = null;
+    try {
+      const oogRes = await fetch(OOG_POP_URL, {
+        headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' }
+      });
+      if (oogRes.ok) {
+        const html = await oogRes.text();
+        const cleanText = html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+        const m24 = cleanText.match(/Played in the last 24 hours\s*([\d,]+)/i);
+        const m7d = cleanText.match(/Played in the last 7 days\s*([\d,]+)/i);
+        if (m24 && m24[1]) active24h = parseInt(m24[1].replace(/,/g, ''), 10);
+        if (m7d && m7d[1]) active7d = parseInt(m7d[1].replace(/,/g, ''), 10);
       }
-    });
-
-    if (!res.ok) return null;
-
-    const html = await res.text();
-    const cleanText = html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
-
-    const parseNum = (m) => (m && m[1] ? parseInt(m[1].replace(/,/g, ''), 10) : 0);
-
-    const totalChars = parseNum(cleanText.match(/Characters tracked\s*([\d,]+)/i));
-    const active1h = parseNum(cleanText.match(/Played in the last hour\s*([\d,]+)/i));
-    const active24h = parseNum(cleanText.match(/Played in the last 24 hours\s*([\d,]+)/i));
-    const active7d = parseNum(cleanText.match(/Played in the last 7 days\s*([\d,]+)/i));
-
-    // Out of Games စာမျက်နှာပေါ်က Ruleset အလိုက် Horde / Alliance % များကို Live ဖမ်းယူခြင်း
-    const extractRuleset = (label) => {
-      const re = new RegExp(label + '\\s+Horde\\s+(\\d+)%\\s+Alliance\\s+(\\d+)%', 'i');
-      const m = cleanText.match(re);
-      return m ? { horde: m[1] + '%', ally: m[2] + '%' } : null;
-    };
-
-    const rulesets = {
-      normal: extractRuleset('Normal'),
-      pvp: extractRuleset('PvP'),
-      rp: extractRuleset('Roleplay'),
-      rppvp: extractRuleset('Roleplay PvP')
-    };
-
-    // Top Classes % များကို Live ဖမ်းယူခြင်း
-    const classSection = cleanText.match(/Classes today\s+([\s\S]*?)Races/i);
-    let topClasses = '';
-    if (classSection && classSection[1]) {
-      const pairs = classSection[1].match(/[A-Za-z]+\s+[\d.]+%/g) || [];
-      topClasses = pairs.slice(0, 4).join(' • ');
+    } catch (e) {
+      // Ignore secondary fetch error
     }
 
-    const result = {
-      totalChars,
-      active1h,
+    popCacheData = {
+      grid: rioJson.grid || [],
+      factionBalance: rioJson.factionBalance || [],
+      week: rioJson.week || '',
+      generatedAt: (rioJson.generatedAt || new Date().toISOString()).slice(0, 10),
       active24h,
-      active7d,
-      rulesets,
-      topClasses,
-      updatedAt: new Date().toISOString().slice(0, 10)
+      active7d
     };
 
-    popCacheMap[regionKey] = { data: result, time: now };
-    return result;
+    popLastFetch = now;
+    return popCacheData;
   } catch (err) {
     console.error('Population fetch error:', err.message);
     return null;
   }
 }
-
 
 // 1. Dummy Web Server for Render Health Check
 const PORT = process.env.PORT || 10000;
@@ -385,7 +381,7 @@ async function init() {
   client.on('messageCreate', async (message) => {
     if (message.author.bot) return;
 
-       // --- WoW: Forever 100% Live Population Tracker (!pop) ---
+    // --- WoW: Forever 100% Live Population Tracker (!pop) ---
     if (message.content.toLowerCase().startsWith('!pop')) {
       const args = message.content.trim().split(/\s+/);
       const regionKey = (args[1] || 'all').toLowerCase();
@@ -398,58 +394,94 @@ async function init() {
       const loadingMsg = await message.reply('⏳ Fetching live WoW: Forever population data from Blizzard API...');
 
       try {
-        const data = await getPopulationData(regionKey);
-        if (!data || !data.totalChars) {
+        const data = await getPopulationData();
+        if (!data || !data.grid || data.grid.length === 0) {
           return loadingMsg.edit('❌ Failed to fetch live population data from Blizzard API.');
         }
 
-        const fields = [];
+        const filtered = regionKey === 'all'
+          ? data.grid
+          : data.grid.filter(r => r.region === regionKey);
 
-        // Ruleset Breakdown (Live Alliance / Horde %)
-        const rsList = [
-          { key: 'normal', label: 'Normal' },
-          { key: 'pvp', label: 'PvP' },
-          { key: 'rp', label: 'Roleplay' },
-          { key: 'rppvp', label: 'Roleplay PvP' }
+        const totalAlly = filtered.reduce((s, r) => s + r.alliance, 0);
+        const totalHorde = filtered.reduce((s, r) => s + r.horde, 0);
+        const grandTotal = totalAlly + totalHorde;
+
+        const allyPct = ((totalAlly / grandTotal) * 100).toFixed(1);
+        const hordePct = ((totalHorde / grandTotal) * 100).toFixed(1);
+
+        // Ruleset Breakdown (Normal, PvP, RP, RP-PvP)
+        const rulesetOrder = ['normal', 'pvp', 'rp', 'pvp-rp'];
+        const rulesetLabels = { normal: 'Normal', pvp: 'PvP', rp: 'RP', 'pvp-rp': 'RP-PvP' };
+        const rulesetLines = [];
+
+        for (const rs of rulesetOrder) {
+          const rows = filtered.filter(r => r.ruleset === rs);
+          const rsA = rows.reduce((s, r) => s + r.alliance, 0);
+          const rsH = rows.reduce((s, r) => s + r.horde, 0);
+          const rsSum = rsA + rsH;
+          if (rsSum > 0) {
+            const aP = ((rsA / rsSum) * 100).toFixed(1);
+            const hP = ((rsH / rsSum) * 100).toFixed(1);
+            rulesetLines.push('• **' + rulesetLabels[rs] + ':** ' + formatK(rsSum) + ' (🔵 ' + aP + '% / 🔴 ' + hP + '%)');
+          }
+        }
+
+        const fields = [
+          {
+            name: '⚖️ Faction Balance (' + (regionKey === 'all' ? 'ALL REGIONS' : regionKey.toUpperCase() + ' REGION') + ')',
+            value: '🔵 **Alliance:** ' + allyPct + '% (' + totalAlly.toLocaleString() + ')\n🔴 **Horde:** ' + hordePct + '% (' + totalHorde.toLocaleString() + ')',
+            inline: false
+          },
+          {
+            name: '⚔️ Ruleset Breakdown',
+            value: rulesetLines.join('\n'),
+            inline: false
+          }
         ];
 
-        const rsLines = rsList
-          .filter(item => data.rulesets[item.key])
-          .map(item => {
-            const r = data.rulesets[item.key];
-            return '• **' + item.label + ':** 🔵 ' + r.ally + ' Alliance / 🔴 ' + r.horde + ' Horde';
+        // Global (!pop) ကြည့်သည့်အခါ Region ၄ ခု အကျဉ်းချုပ် နှင့် Top 3 Classes ပြပေးခြင်း
+        if (regionKey === 'all') {
+          const regLines = ['eu', 'us', 'kr', 'tw'].map(reg => {
+            const rows = data.grid.filter(r => r.region === reg);
+            const rA = rows.reduce((s, r) => s + r.alliance, 0);
+            const rH = rows.reduce((s, r) => s + r.horde, 0);
+            const rSum = rA + rH;
+            const aP = ((rA / rSum) * 100).toFixed(1);
+            const hP = ((rH / rSum) * 100).toFixed(1);
+            return '• **' + reg.toUpperCase() + ':** ' + formatK(rSum) + ' (🔵 ' + aP + '% / 🔴 ' + hP + '%)';
           });
+          fields.push({ name: '🌐 Region Overview', value: regLines.join('\n'), inline: false });
 
-        if (rsLines.length > 0) {
-          fields.push({
-            name: '⚔️ Faction Balance by Ruleset (Live)',
-            value: rsLines.join('\n'),
-            inline: false
-          });
+          if (data.factionBalance && data.factionBalance.length > 0) {
+            const classTotals = {};
+            for (const item of data.factionBalance) {
+              classTotals[item.classId] = (classTotals[item.classId] || 0) + item.characters;
+            }
+            const topClasses = Object.entries(classTotals)
+              .sort((a, b) => b[1] - a[1])
+              .slice(0, 3)
+              .map(([cid, count]) => '**' + (CLASS_NAMES[cid] || ('Class ' + cid)) + '**: ' + formatK(count))
+              .join(' • ');
+            fields.push({ name: '🏆 Top 3 Played Classes', value: topClasses, inline: false });
+          }
         }
 
-        if (data.topClasses) {
-          fields.push({
-            name: '🏆 Top Played Classes',
-            value: data.topClasses,
-            inline: false
-          });
+        if (data.active24h && data.active7d) {
+          fields.push(
+            { name: '🔥 Live Active (24h)', value: '**' + data.active24h.toLocaleString() + '**', inline: true },
+            { name: '📅 Live Active (7d)', value: '**' + data.active7d.toLocaleString() + '**', inline: true }
+          );
         }
-
-        fields.push(
-          { name: '⏱️ Active (1h)', value: '**' + data.active1h.toLocaleString() + '**', inline: true },
-          { name: '🔥 Active (24h)', value: '**' + data.active24h.toLocaleString() + '**', inline: true },
-          { name: '📅 Active (7d)', value: '**' + data.active7d.toLocaleString() + '**', inline: true }
-        );
 
         const titleLabel = regionKey === 'all' ? 'ALL REGIONS' : regionKey.toUpperCase() + ' REGION';
 
         const embed = {
           title: '🌍 WoW: Forever Live Population — ' + titleLabel,
-          description: '**Total Tracked Characters:** ' + data.totalChars.toLocaleString() + '\n*Filter: `!pop` | `!pop us` | `!pop eu` | `!pop kr` | `!pop tw`*',
+          description: '**Total Tracked Characters:** ' + grandTotal.toLocaleString() + '\n*Filter: `!pop` | `!pop us` | `!pop eu` | `!pop kr` | `!pop tw`*',
           color: 0xFFD700,
           fields: fields,
-          footer: { text: 'Source: Blizzard API • Updated: ' + data.updatedAt }
+          footer: { text: 'Source: Blizzard API • Snapshot: ' + data.generatedAt }
         };
 
         await loadingMsg.edit({ content: null, embeds: [embed] });
