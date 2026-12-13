@@ -38,14 +38,11 @@ async function getPopulationData() {
     const html = await res.text();
     const cleanText = html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
 
-    const totalMatch = cleanText.match(/([\d,]{6,})\s*(?:Total\s*)?Characters/i);
-    const active24Match = cleanText.match(/([\d,]{4,})\s*(?:Played\s*in\s*the\s*)?(?:Last\s*)?24\s*Hours/i);
-    const active7dMatch = cleanText.match(/([\d,]{5,})\s*(?:Played\s*in\s*the\s*)?(?:Last\s*)?7\s*Days/i);
-
-    const usMatch = cleanText.match(/\bUS\b[^\d]{0,20}([\d,]{5,})/i);
-    const euMatch = cleanText.match(/\bEU\b[^\d]{0,20}([\d,]{5,})/i);
-    const krMatch = cleanText.match(/\bKR\b[^\d]{0,20}([\d,]{3,})/i);
-    const twMatch = cleanText.match(/\bTW\b[^\d]{0,20}([\d,]{3,})/i);
+    // Out of Games စာမျက်နှာပေါ်က စာသားအစီအစဉ်အတိုင်း (စာသားနောက်က ဂဏန်းကို) အတိအကျ ဖမ်းယူခြင်း
+    const totalMatch = cleanText.match(/Characters tracked\s*([\d,]+)/i);
+    const active24Match = cleanText.match(/Played in the last 24 hours\s*([\d,]+)/i);
+    const active7dMatch = cleanText.match(/Played in the last 7 days\s*([\d,]+)/i);
+    const active1hMatch = cleanText.match(/Played in the last hour\s*([\d,]+)/i);
 
     const parseNum = (m) => (m && m[1] ? parseInt(m[1].replace(/,/g, ''), 10) : null);
 
@@ -53,12 +50,8 @@ async function getPopulationData() {
       totalChars: parseNum(totalMatch) || 1860977,
       active24h: parseNum(active24Match) || 155061,
       active7d: parseNum(active7dMatch) || 552612,
-      regions: {
-        us: parseNum(usMatch),
-        eu: parseNum(euMatch),
-        kr: parseNum(krMatch),
-        tw: parseNum(twMatch)
-      },
+      active1h: parseNum(active1hMatch) || 1908,
+      regions: {},
       updatedAt: new Date().toISOString().slice(0, 10)
     };
 
