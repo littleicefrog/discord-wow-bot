@@ -5,11 +5,11 @@ const fs = require('fs');
 let puppeteer;
 let queue;
 
-const POP_API_URL = [
+// Population Tracker Setup (Intercepting live page network response to bypass 403)
+const POP_PAGE_URL = [
   'https://forever.',
   'raiderio.com',
-  '/api/population',
-  '?region=all&ruleset=all&level=all&faction=all'
+  '/population'
 ].join('');
 
 let popCacheData = null;
@@ -52,16 +52,35 @@ async function getPopulationData() {
     const page = await browser.newPage();
     await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36');
 
-    const response = await page.goto(POP_API_URL, { waitUntil: 'networkidle2', timeout: 30000 });
-    if (!response || !response.ok()) {
-      console.error('Blizzard API HTTP Status:', response ? response.status() : 'No Response');
-      return null;
+    let capturedJson = null;
+
+    // Website ဖွင့်လိုက်ချိန် Background မှ အလိုအလျောက် ခေါ်သော /api/population Response ကို စောင့်ဖမ်းခြင်း
+    page.on('response', async (response) => {
+      const url = response.url();
+      if (url.includes('/api/population') && response.status() === 200) {
+        try {
+          capturedJson = await response.json();
+        } catch (e) {
+          // Ignore parse error
+        }
+      }
+    });
+
+    await page.goto(POP_PAGE_URL, { waitUntil: 'networkidle2', timeout: 45000 });
+
+    // Response ဝင်လာရန် ခဏစောင့်ခြင်း
+    if (!capturedJson) {
+      await new Promise(r => setTimeout(r, 3000));
     }
 
-    const bodyText = await page.evaluate(() => document.body.innerText);
-    popCacheData = JSON.parse(bodyText);
-    popLastFetch = now;
-    return popCacheData;
+    if (capturedJson && capturedJson.grid) {
+      popCacheData = capturedJson;
+      popLastFetch = now;
+      return popCacheData;
+    }
+
+    console.error('Blizzard API Error: Could not capture JSON from page.');
+    return null;
   } catch (err) {
     console.error('Puppeteer fetch error:', err.message || err);
     return null;
